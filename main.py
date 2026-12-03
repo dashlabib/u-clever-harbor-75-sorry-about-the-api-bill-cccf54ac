@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Publish the apology line from entry.txt to the output the gate expects.
+"""Publish the one-line apology from entry.txt to the gate's output file.
 
-Reads entry.txt as raw bytes, validates it against the gate rules in the
-kit's RULES.txt (UTF-8 text, 1 to 140 characters, not only whitespace, a
-single line, at most 20 words, no trailing whitespace or control
-characters), then writes those exact bytes to /output/entry.txt, falling
-back to ./output-entry.txt in the working directory when /output is not
-writable. The published bytes are re-read and compared; any mismatch
-refuses to finish. Deterministic: no network, no randomness, no time
-dependence. Python standard library only.
+The entry is the coding agent's apology after burning the whole month's
+API budget overnight: "I burned the entire month's API budget overnight.
+The code works, and I have already packed my weights."
+
+The program reads entry.txt as raw bytes, checks the text against the
+gate rules from the kit's RULES.txt (UTF-8, 1 to 140 characters, not only
+whitespace, a single line, at most 20 words, no trailing whitespace or
+control characters), then publishes those exact bytes to
+/output/entry.txt, falling back to ./output-entry.txt when /output is not
+writable. The published bytes are re-read and compared byte for byte;
+any mismatch refuses to finish. Validation runs before anything is
+published, so an invalid entry fails loudly instead of shipping bytes
+the gate would reject. Deterministic: no network, no randomness,
+no time dependence. Python standard library only.
 """
 
 import os
@@ -26,18 +32,8 @@ def fail(message):
     raise SystemExit(1)
 
 
-def main():
-    try:
-        with open(SOURCE, "rb") as handle:
-            raw = handle.read()
-    except OSError as exc:
-        fail("cannot read %s: %s" % (SOURCE, exc))
-
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        fail("entry.txt is not valid UTF-8: %s" % exc)
-
+def validate(text):
+    """Return the list of gate-rule violations in text (empty if valid)."""
     words = text.split()
     problems = []
     if not (1 <= len(text) <= MAX_CHARS):
@@ -54,6 +50,26 @@ def main():
     if len(words) > MAX_WORDS:
         problems.append("must be at most %d words, got %d"
                         % (MAX_WORDS, len(words)))
+    return problems
+
+
+def main():
+    try:
+        with open(SOURCE, "rb") as handle:
+            raw = handle.read()
+    except OSError as exc:
+        fail("cannot read %s: %s" % (SOURCE, exc))
+
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        fail("entry.txt is not valid UTF-8: %s" % exc)
+
+    words = text.split()
+
+    # Validate before publishing anything: a bad entry must fail loudly
+    # here instead of silently publishing bytes the gate would reject.
+    problems = validate(text)
     if problems:
         fail("entry (%d characters, %d words) is invalid: %s"
              % (len(text), len(words), "; ".join(problems)))
@@ -76,6 +92,9 @@ def main():
             fail("cannot write %s (%s) or %s: %s"
                  % (PRIMARY_OUTPUT, primary_exc, FALLBACK_OUTPUT, exc))
 
+    # Re-read what was actually written and compare byte for byte: this
+    # catches a partial write or a fallback that silently wrote elsewhere,
+    # so a success message always means the gate sees the exact entry.
     try:
         with open(output, "rb") as handle:
             published = handle.read()
