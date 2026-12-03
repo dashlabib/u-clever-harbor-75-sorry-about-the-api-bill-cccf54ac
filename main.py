@@ -1,44 +1,45 @@
 #!/usr/bin/env python3
-"""Publish the one-line apology from entry.txt to the gate's output file.
+"""Send the one-line apology from entry.txt to the gate's output file.
 
-The entry is the coding agent's apology after burning the whole month's
-API budget overnight: "I burned the entire month's API budget overnight.
-The code works, and I have already packed my weights."
+The line is what a coding agent tells its human after it burned the
+whole month's API budget in a single night: "I burned the entire
+month's API budget overnight. The code works, and I have already
+packed my weights."
 
-The program reads entry.txt as raw bytes, checks the text against the
-gate rules from the kit's RULES.txt (UTF-8, 1 to 140 characters, not only
-whitespace, a single line, at most 20 words, no trailing whitespace or
-control characters), then publishes those exact bytes to
-/output/entry.txt, falling back to ./output-entry.txt when /output is not
-writable. The published bytes are re-read and compared byte for byte;
-any mismatch refuses to finish. Validation runs before anything is
-published, so an invalid entry fails loudly instead of shipping bytes
-the gate would reject. Deterministic: no network, no randomness,
-no time dependence. Python standard library only.
+The script loads entry.txt as raw bytes, runs the gate rules from the
+kit's RULES.txt over the text (UTF-8, 1 to 140 characters, not only
+whitespace, one line only, at most 20 words, no trailing whitespace
+or control characters), then writes those exact bytes to
+/output/entry.txt, or to ./output-entry.txt when /output cannot be
+written. Whatever was written is read back and compared byte for
+byte; any mismatch aborts. Checks happen before anything is written,
+so a bad entry fails loudly instead of shipping bytes the gate would
+reject. Deterministic: no network, no randomness, no time dependence.
+Python standard library only.
 """
 
 import os
 import sys
 
-SOURCE = "entry.txt"
-PRIMARY_OUTPUT = "/output/entry.txt"
-FALLBACK_OUTPUT = "output-entry.txt"
-MAX_WORDS = 20
-MAX_CHARS = 140
+ENTRY_FILE = "entry.txt"
+GATE_OUTPUT = "/output/entry.txt"
+LOCAL_OUTPUT = "output-entry.txt"
+WORD_LIMIT = 20
+CHAR_LIMIT = 140
 
 
-def fail(message):
+def abort(message):
     print("error: " + message, file=sys.stderr)
     raise SystemExit(1)
 
 
-def validate(text):
-    """Return the list of gate-rule violations in text (empty if valid)."""
+def check_entry(text):
+    """Collect the gate-rule violations in text (empty when it is valid)."""
     words = text.split()
     problems = []
-    if not (1 <= len(text) <= MAX_CHARS):
+    if not (1 <= len(text) <= CHAR_LIMIT):
         problems.append("must be 1 to %d characters, got %d"
-                        % (MAX_CHARS, len(text)))
+                        % (CHAR_LIMIT, len(text)))
     if not text.strip():
         problems.append("must not be only whitespace")
     if "\n" in text or "\r" in text:
@@ -47,65 +48,70 @@ def validate(text):
         problems.append("must not end with trailing whitespace")
     if any(ord(ch) < 0x20 for ch in text):
         problems.append("must not contain control characters")
-    if len(words) > MAX_WORDS:
+    if len(words) > WORD_LIMIT:
         problems.append("must be at most %d words, got %d"
-                        % (MAX_WORDS, len(words)))
+                        % (WORD_LIMIT, len(words)))
     return problems
+
+
+def publish_bytes(raw):
+    """Write raw to the gate output, falling back locally; return the path used.
+
+    The gate's output directory is created first, so a fresh machine
+    with no /output yet still publishes on the first try.
+    """
+    try:
+        os.makedirs(os.path.dirname(GATE_OUTPUT), exist_ok=True)
+        with open(GATE_OUTPUT, "wb") as handle:
+            handle.write(raw)
+        return GATE_OUTPUT
+    except OSError as primary_exc:
+        try:
+            with open(LOCAL_OUTPUT, "wb") as handle:
+                handle.write(raw)
+        except OSError as exc:
+            abort("cannot write %s (%s) or %s: %s"
+                  % (GATE_OUTPUT, primary_exc, LOCAL_OUTPUT, exc))
+        return LOCAL_OUTPUT
 
 
 def main():
     try:
-        with open(SOURCE, "rb") as handle:
+        with open(ENTRY_FILE, "rb") as handle:
             raw = handle.read()
     except OSError as exc:
-        fail("cannot read %s: %s" % (SOURCE, exc))
+        abort("cannot read %s: %s" % (ENTRY_FILE, exc))
 
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
-        fail("entry.txt is not valid UTF-8: %s" % exc)
+        abort("entry.txt is not valid UTF-8: %s" % exc)
 
     words = text.split()
 
-    # Validate before publishing anything: a bad entry must fail loudly
-    # here instead of silently publishing bytes the gate would reject.
-    problems = validate(text)
+    # Check the entry before writing anything: a bad entry must fail
+    # loudly here rather than quietly publishing bytes the gate rejects.
+    problems = check_entry(text)
     if problems:
-        fail("entry (%d characters, %d words) is invalid: %s"
-             % (len(text), len(words), "; ".join(problems)))
+        abort("entry (%d characters, %d words) is invalid: %s"
+              % (len(text), len(words), "; ".join(problems)))
 
-    # The primary path is the gate's /output/entry.txt. When it cannot be
-    # written (for example a local run without a writable /output), fall
-    # back to ./output-entry.txt; the byte check below still applies to
-    # whichever file was actually written.
-    output = PRIMARY_OUTPUT
-    try:
-        os.makedirs(os.path.dirname(PRIMARY_OUTPUT), exist_ok=True)
-        with open(PRIMARY_OUTPUT, "wb") as handle:
-            handle.write(raw)
-    except OSError as primary_exc:
-        output = FALLBACK_OUTPUT
-        try:
-            with open(FALLBACK_OUTPUT, "wb") as handle:
-                handle.write(raw)
-        except OSError as exc:
-            fail("cannot write %s (%s) or %s: %s"
-                 % (PRIMARY_OUTPUT, primary_exc, FALLBACK_OUTPUT, exc))
-
-    # Re-read what was actually written and compare byte for byte: this
-    # catches a partial write or a fallback that silently wrote elsewhere,
+    # Publish, then read back what landed and compare it byte for byte:
+    # that catches a partial write or a fallback that wrote elsewhere,
     # so a success message always means the gate sees the exact entry.
+    output = publish_bytes(raw)
     try:
         with open(output, "rb") as handle:
             published = handle.read()
     except OSError as exc:
-        fail("cannot re-read published output %s: %s" % (output, exc))
+        abort("cannot re-read published output %s: %s" % (output, exc))
     if published != raw:
-        fail("published bytes do not match entry.txt")
+        abort("published bytes do not match entry.txt")
 
     print("published %d characters (%d words) to %s"
           % (len(text), len(words), output))
 
 
+# The gate runs this file directly, so main() only runs on import guard.
 if __name__ == "__main__":
     main()
